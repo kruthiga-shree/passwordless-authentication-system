@@ -1,97 +1,123 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useCallback } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import BiometricCapture from "../utils/BiometricCapture";
 import "./Auth.css";
 
+// Fixed passphrase - same must be used at login
+const BIOMETRIC_PHRASE = "the quick brown fox jumps over the lazy dog";
+
 function Signup() {
   const [email, setEmail] = useState("");
+  const [typedPhrase, setTypedPhrase] = useState("");
   const [loading, setLoading] = useState(false);
   const [step, setStep] = useState(1); // 1: email, 2: biometric
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [isCapturing, setIsCapturing] = useState(false);
+  const [keyCount, setKeyCount] = useState(0);
   const navigate = useNavigate();
+
   const biometricRef = useRef(null);
-  const inputRef = useRef(null);
+  const biometricInputRef = useRef(null); // Ref on the ACTUAL typing input
 
   useEffect(() => {
     biometricRef.current = new BiometricCapture();
   }, []);
 
-  const handleEmailChange = (e) => {
-    setEmail(e.target.value);
-  };
+  // Auto-focus the biometric input when entering step 2
+  useEffect(() => {
+    if (step === 2) {
+      setTypedPhrase("");
+      setKeyCount(0);
+      biometricRef.current = new BiometricCapture();
+      setTimeout(() => {
+        if (biometricInputRef.current) {
+          biometricInputRef.current.focus();
+        }
+      }, 300);
+    }
+  }, [step]);
 
-  const handleEmailSubmit = async (e) => {
+  const handleEmailSubmit = (e) => {
     e.preventDefault();
     setError("");
-
-    if (!email) {
-      setError("Email is required");
+    if (!email.trim()) {
+      setError("Please enter your email address.");
       return;
     }
-
-    // Move to biometric capture step
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(email)) {
+      setError("Please enter a valid email address.");
+      return;
+    }
     setStep(2);
-    setTimeout(() => {
-      if (inputRef.current) {
-        inputRef.current.focus();
-        biometricRef.current.start();
-      }
-    }, 500);
   };
 
   const handleFocus = () => {
     setError("");
     if (!biometricRef.current.isCapturing) {
       biometricRef.current.start();
+      setIsCapturing(true);
     }
   };
 
   const handleKeyDown = (e) => {
-    if (biometricRef.current.isCapturing) {
+    if (biometricRef.current && biometricRef.current.isCapturing) {
       biometricRef.current.captureKeyDown(e);
     }
   };
 
   const handleKeyUp = (e) => {
-    if (biometricRef.current.isCapturing) {
+    if (biometricRef.current && biometricRef.current.isCapturing) {
       biometricRef.current.captureKeyUp(e);
+      setKeyCount(biometricRef.current.keyTimings.length);
     }
   };
 
-  const handleMouseMove = (e) => {
-    if (biometricRef.current.isCapturing) {
+  const handleMouseMove = useCallback((e) => {
+    if (biometricRef.current && biometricRef.current.isCapturing) {
       biometricRef.current.captureMouseMove(e);
     }
-  };
+  }, []);
 
-  const handleMouseDown = (e) => {
-    if (biometricRef.current.isCapturing) {
+  const handleMouseDown = useCallback((e) => {
+    if (biometricRef.current && biometricRef.current.isCapturing) {
       biometricRef.current.captureMouseDown(e);
     }
-  };
+  }, []);
 
-  const handleMouseUp = (e) => {
-    if (biometricRef.current.isCapturing) {
+  const handleMouseUp = useCallback((e) => {
+    if (biometricRef.current && biometricRef.current.isCapturing) {
       biometricRef.current.captureMouseUp(e);
     }
+  }, []);
+
+  const handlePhraseChange = (e) => {
+    const val = e.target.value.toLowerCase();
+    setTypedPhrase(val);
   };
 
   const handleBiometricSubmit = async (e) => {
     e.preventDefault();
     setError("");
+
+    if (!biometricRef.current.isCapturing && keyCount === 0) {
+      setError("Please click on the typing field and type the passphrase first.");
+      if (biometricInputRef.current) biometricInputRef.current.focus();
+      return;
+    }
+
+    if (keyCount < 10) {
+      setError("Please type more of the passphrase to capture your biometric pattern.");
+      if (biometricInputRef.current) biometricInputRef.current.focus();
+      return;
+    }
+
     setLoading(true);
 
     try {
-      // Stop capturing and get biometric profile
       const biometricProfile = biometricRef.current.stop();
-
-      if (!biometricProfile.keyboard.sampleSize || biometricProfile.keyboard.sampleSize < 3) {
-        setError("⚠️ Please type more to capture biometric data properly");
-        setLoading(false);
-        biometricRef.current.start();
-        return;
-      }
+      setIsCapturing(false);
 
       console.log("📊 Biometric Profile Captured:", biometricProfile);
 
@@ -104,26 +130,49 @@ function Signup() {
       const data = await res.json();
 
       if (data.success) {
-        setSuccess("✅ Signup successful! Your biometric profile has been enrolled.");
+        setSuccess("Registration successful! Your biometric profile has been saved.");
         localStorage.setItem("token", data.token);
         localStorage.setItem("email", data.email);
-
-        setTimeout(() => {
-          navigate("/dashboard");
-        }, 2000);
+        setTimeout(() => navigate("/dashboard"), 2000);
+      } else if (data.alreadyExists) {
+        setError("This email is already registered. Please login instead.");
+        setTimeout(() => navigate("/"), 2500);
       } else {
-        setError(data.message || "Failed to signup");
-        setStep(1); // Go back to email step
+        setError(data.message || "Registration failed. Please try again.");
+        // Reset for retry
         biometricRef.current = new BiometricCapture();
+        setTypedPhrase("");
+        setKeyCount(0);
+        setIsCapturing(false);
+        setTimeout(() => {
+          if (biometricInputRef.current) biometricInputRef.current.focus();
+        }, 200);
       }
     } catch (err) {
       console.error("❌ Signup error:", err);
-      setError("Server error. Please check your connection.");
-      biometricRef.current.start();
+      setError("Cannot connect to server. Make sure the backend is running on port 5000.");
+      biometricRef.current = new BiometricCapture();
+      setKeyCount(0);
+      setIsCapturing(false);
     } finally {
       setLoading(false);
     }
   };
+
+  const handleRetry = () => {
+    biometricRef.current = new BiometricCapture();
+    setTypedPhrase("");
+    setKeyCount(0);
+    setIsCapturing(false);
+    setError("");
+    setTimeout(() => {
+      if (biometricInputRef.current) biometricInputRef.current.focus();
+    }, 100);
+  };
+
+  // Calculate phrase match progress
+  const progress = Math.min(100, Math.round((typedPhrase.length / BIOMETRIC_PHRASE.length) * 100));
+  const isGoodSample = keyCount >= 10;
 
   return (
     <div
@@ -133,92 +182,163 @@ function Signup() {
       onMouseUp={handleMouseUp}
     >
       <div className="auth-card">
-        <h2>🚀 Create Account</h2>
-        <p className="subtitle">Register with biometric security</p>
+        {/* Header */}
+        <div className="auth-header">
+          <div className="auth-logo">
+            <span className="logo-icon">🧬</span>
+          </div>
+          <h1 className="auth-title">Create Account</h1>
+          <p className="auth-subtitle">
+            {step === 1
+              ? "Register using your unique behavioral biometrics"
+              : "Type the passphrase to enroll your biometric pattern"}
+          </p>
+        </div>
 
-        {success && <div className="success-message">{success}</div>}
-        {error && <div className="error-message">{error}</div>}
+        {/* Step Indicator */}
+        <div className="step-indicator">
+          <div className={`step-dot ${step >= 1 ? "active" : ""} ${step > 1 ? "done" : ""}`}>
+            {step > 1 ? "✓" : "1"}
+          </div>
+          <div className={`step-line ${step > 1 ? "active" : ""}`}></div>
+          <div className={`step-dot ${step >= 2 ? "active" : ""}`}>2</div>
+        </div>
+        <div className="step-labels">
+          <span className={step === 1 ? "active" : ""}>Email</span>
+          <span className={step === 2 ? "active" : ""}>Biometrics</span>
+        </div>
 
-        {step === 1 ? (
-          // Step 1: Email Input
-          <form onSubmit={handleEmailSubmit}>
+        {/* Messages */}
+        {success && (
+          <div className="alert alert-success">
+            <span className="alert-icon">✅</span> {success}
+          </div>
+        )}
+        {error && (
+          <div className="alert alert-error">
+            <span className="alert-icon">⚠️</span> {error}
+          </div>
+        )}
+
+        {/* STEP 1: Email */}
+        {step === 1 && (
+          <form onSubmit={handleEmailSubmit} className="auth-form">
             <div className="form-group">
-              <label htmlFor="email">Email Address</label>
-              <input
-                id="email"
-                type="email"
-                value={email}
-                onChange={handleEmailChange}
-                placeholder="Enter your email"
-                required
-              />
-            </div>
-            <button type="submit" className="btn-submit">
-              Continue
-            </button>
-          </form>
-        ) : (
-          // Step 2: Biometric Capture
-          <form onSubmit={handleBiometricSubmit}>
-            <div className="form-group">
-              <label>Confirm Email & Register Biometric</label>
-              <input
-                ref={inputRef}
-                type="text"
-                value={email}
-                readOnly
-                className="email-display"
-                disabled
-              />
-              <div className="biometric-input-container">
+              <label htmlFor="signup-email">Email Address</label>
+              <div className="input-wrapper">
+                <span className="input-icon">✉️</span>
                 <input
-                  type="text"
-                  placeholder="Type a sample phrase to register your typing pattern..."
-                  onKeyDown={handleKeyDown}
-                  onKeyUp={handleKeyUp}
-                  onFocus={handleFocus}
-                  onMouseMove={handleMouseMove}
-                  disabled={loading}
-                  className="biometric-input"
+                  id="signup-email"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  autoComplete="email"
+                  autoFocus
+                  required
                 />
               </div>
-              <small className="helper-text">
-                Please type naturally. Your unique typing rhythm will be your password.
-              </small>
+            </div>
+            <button type="submit" className="btn-primary">
+              Continue →
+            </button>
+            <div className="auth-link">
+              Already registered? <Link to="/">Login here</Link>
+            </div>
+          </form>
+        )}
+
+        {/* STEP 2: Biometric Capture */}
+        {step === 2 && (
+          <form onSubmit={handleBiometricSubmit} className="auth-form">
+            {/* Passphrase Display */}
+            <div className="phrase-box">
+              <div className="phrase-label">
+                <span>📋</span> Type exactly this phrase below:
+              </div>
+              <div className="phrase-text">{BIOMETRIC_PHRASE}</div>
+            </div>
+
+            {/* Typing Input */}
+            <div className="form-group">
+              <label htmlFor="biometric-input">
+                Your Typing <span className="capture-badge">{isCapturing ? "● CAPTURING" : "○ READY"}</span>
+              </label>
+              <div className="input-wrapper biometric-wrapper">
+                <span className="input-icon">⌨️</span>
+                <input
+                  ref={biometricInputRef}
+                  id="biometric-input"
+                  type="text"
+                  value={typedPhrase}
+                  onChange={handlePhraseChange}
+                  onFocus={handleFocus}
+                  onKeyDown={handleKeyDown}
+                  onKeyUp={handleKeyUp}
+                  placeholder="Click here and start typing the phrase..."
+                  disabled={loading}
+                  autoComplete="off"
+                  spellCheck="false"
+                />
+              </div>
+
+              {/* Progress Bar */}
+              <div className="progress-container">
+                <div className="progress-bar">
+                  <div
+                    className="progress-fill"
+                    style={{ width: `${progress}%` }}
+                  ></div>
+                </div>
+                <div className="progress-info">
+                  <span className={`key-count ${isGoodSample ? "good" : ""}`}>
+                    {keyCount} keystrokes captured
+                    {isGoodSample && " ✓"}
+                  </span>
+                  <span className="progress-pct">{progress}%</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Live Biometric Indicators */}
+            <div className="biometric-status">
+              <div className={`bio-tag ${isCapturing ? "active" : ""}`}>⌨️ Typing Rhythm</div>
+              <div className={`bio-tag ${isCapturing ? "active" : ""}`}>⏱️ Key Duration</div>
+              <div className={`bio-tag ${isCapturing ? "active" : ""}`}>🖱️ Mouse Pattern</div>
+              <div className={`bio-tag ${isCapturing ? "active" : ""}`}>🎯 Click Behavior</div>
             </div>
 
             <div className="button-group">
               <button
                 type="button"
-                onClick={() => setStep(1)}
+                onClick={() => { setStep(1); setError(""); }}
                 className="btn-secondary"
                 disabled={loading}
               >
                 ← Back
               </button>
-              <button type="submit" disabled={loading} className="btn-submit">
-                {loading ? "🔄 Registering..." : "Register"}
+              <button
+                type="button"
+                onClick={handleRetry}
+                className="btn-ghost"
+                disabled={loading}
+                title="Clear and retry"
+              >
+                🔄 Retry
+              </button>
+              <button
+                type="submit"
+                disabled={loading || !isGoodSample}
+                className="btn-primary"
+              >
+                {loading ? <span className="spinner">Registering…</span> : "Register →"}
               </button>
             </div>
+
+            <p className="hint-text">
+              💡 Type naturally at your normal pace. Your rhythm IS your password.
+            </p>
           </form>
-        )}
-
-        <div className="auth-info">
-          <p>
-            Already registered? <Link to="/">Login here</Link>
-          </p>
-        </div>
-
-        {step === 2 && (
-          <div className="biometric-indicators">
-            <h4>Capturing:</h4>
-            <ul>
-              <li>⌨️ Typing Speed & Rhythm</li>
-              <li>⏱️ Key Press Duration</li>
-              <li>🖱️ Mouse Movement Pattern</li>
-              <li>🎯 Click Behavior</li>
-            </ul>
-          </div>
         )}
       </div>
     </div>
