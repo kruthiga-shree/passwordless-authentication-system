@@ -12,7 +12,9 @@ function Login() {
   const [loading, setLoading] = useState(false);
   const [step, setStep] = useState(1); // 1: email, 2: biometric
   const [authScore, setAuthScore] = useState(null);
+  const [liveMatchScore, setLiveMatchScore] = useState(null);
   const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
   const [isCapturing, setIsCapturing] = useState(false);
   const [keyCount, setKeyCount] = useState(0);
 
@@ -30,6 +32,7 @@ function Login() {
       setTypedPhrase("");
       setKeyCount(0);
       setIsCapturing(false);
+      setLiveMatchScore(null);
       biometricRef.current = new BiometricCapture();
       setTimeout(() => {
         if (biometricInputRef.current) {
@@ -42,6 +45,7 @@ function Login() {
   const handleEmailSubmit = (e) => {
     e.preventDefault();
     setError("");
+    setSuccess("");
     if (!email.trim()) {
       setError("Please enter your email address.");
       return;
@@ -67,6 +71,30 @@ function Login() {
     if (biometricRef.current && biometricRef.current.isCapturing) {
       biometricRef.current.captureKeyUp(e);
       setKeyCount(biometricRef.current.keyTimings.length);
+      
+      // Fetch live match score if at least 5 keystrokes captured
+      if (biometricRef.current.keyTimings.length >= 5) {
+        fetchLiveMatchScore();
+      }
+    }
+  };
+
+  const fetchLiveMatchScore = async () => {
+    try {
+      const currentProfile = biometricRef.current.getProfile();
+      const res = await fetch("http://localhost:5000/api/preview-match", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, currentProfile }),
+      });
+
+      const data = await res.json();
+      if (data.success) {
+        setLiveMatchScore(data.matchScore);
+      }
+    } catch (err) {
+      // Silently fail - don't show error for preview
+      console.debug("Preview match error:", err);
     }
   };
 
@@ -93,9 +121,15 @@ function Login() {
     setTypedPhrase(val);
   };
 
+  const showSampleRequirementError = () => {
+    setError("Please type more of the passphrase before submitting.");
+    if (biometricInputRef.current) biometricInputRef.current.focus();
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError("");
+    setSuccess("");
 
     if (!biometricRef.current.isCapturing && keyCount === 0) {
       setError("Please click on the typing field and type the passphrase first.");
@@ -104,8 +138,7 @@ function Login() {
     }
 
     if (keyCount < 10) {
-      setError("Please type more of the passphrase before submitting.");
-      if (biometricInputRef.current) biometricInputRef.current.focus();
+      showSampleRequirementError();
       return;
     }
 
@@ -129,25 +162,18 @@ function Login() {
         setAuthScore(data.authScore);
         localStorage.setItem("token", data.token);
         localStorage.setItem("email", data.email);
-        setTimeout(() => navigate("/dashboard"), 1800);
+        setSuccess(`✅ Authentication Successful! Biometric Match: ${data.authScore}%`);
+        setTimeout(() => navigate("/dashboard"), 2000);
       } else {
-        setError(data.message || "Authentication failed. Please try again.");
-        // Reset for retry
-        biometricRef.current = new BiometricCapture();
-        setTypedPhrase("");
-        setKeyCount(0);
-        setIsCapturing(false);
-        setTimeout(() => {
-          if (biometricInputRef.current) biometricInputRef.current.focus();
-        }, 200);
+        const errorMsg = data.message || "Authentication failed. Please try again.";
+        setError(errorMsg);
+        console.error("❌ Login error:", errorMsg);
+        setLoading(false);
+        // Keep error visible - user must click Retry to try again
       }
     } catch (err) {
       console.error("❌ Login error:", err);
       setError("Cannot connect to server. Make sure the backend is running on port 5000.");
-      biometricRef.current = new BiometricCapture();
-      setKeyCount(0);
-      setIsCapturing(false);
-    } finally {
       setLoading(false);
     }
   };
@@ -158,6 +184,8 @@ function Login() {
     setKeyCount(0);
     setIsCapturing(false);
     setError("");
+    setSuccess("");
+    setLiveMatchScore(null);
     setTimeout(() => {
       if (biometricInputRef.current) biometricInputRef.current.focus();
     }, 100);
@@ -165,6 +193,21 @@ function Login() {
 
   const progress = Math.min(100, Math.round((typedPhrase.length / BIOMETRIC_PHRASE.length) * 100));
   const isGoodSample = keyCount >= 10;
+
+  const handleLoginClick = (e) => {
+    if (loading) {
+      e.preventDefault();
+      return;
+    }
+
+    if (!isGoodSample) {
+      e.preventDefault();
+      showSampleRequirementError();
+      return;
+    }
+
+    handleSubmit(e);
+  };
 
   return (
     <div
@@ -201,10 +244,9 @@ function Login() {
         </div>
 
         {/* Success */}
-        {authScore !== null && (
+        {success && (
           <div className="alert alert-success">
-            <span className="alert-icon">✅</span>
-            Identity verified! Score: <strong>{authScore}%</strong> — Redirecting…
+            <span className="alert-icon">✅</span> {success}
           </div>
         )}
 
@@ -212,6 +254,14 @@ function Login() {
         {error && (
           <div className="alert alert-error">
             <span className="alert-icon">⚠️</span> {error}
+          </div>
+        )}
+
+        {/* Auth Score Display */}
+        {authScore !== null && (
+          <div className="alert alert-success">
+            <span className="alert-icon">✅</span>
+            Identity verified! Score: <strong>{authScore}%</strong> — Redirecting…
           </div>
         )}
 
@@ -293,6 +343,28 @@ function Login() {
                   <span className="progress-pct">{progress}%</span>
                 </div>
               </div>
+
+              {/* Live Match Preview */}
+              {liveMatchScore !== null && keyCount >= 5 && (
+                <div className="match-preview-container">
+                  <div className="match-preview-bar">
+                    <div
+                      className={`match-preview-fill ${
+                        liveMatchScore >= 60 ? "good" : liveMatchScore >= 45 ? "fair" : "poor"
+                      }`}
+                      style={{ width: `${liveMatchScore}%` }}
+                    ></div>
+                  </div>
+                  <div className="match-preview-info">
+                    <span className="match-label">🔍 Live Match Preview:</span>
+                    <span className={`match-score ${
+                      liveMatchScore >= 60 ? "good" : liveMatchScore >= 45 ? "fair" : "poor"
+                    }`}>
+                      {Math.round(liveMatchScore)}%
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Live Biometric Indicators */}
@@ -322,8 +394,9 @@ function Login() {
                 🔄 Retry
               </button>
               <button
-                type="submit"
-                disabled={loading || !isGoodSample}
+                type="button"
+                onClick={handleLoginClick}
+                disabled={loading}
                 className="btn-primary"
               >
                 {loading ? <span className="spinner">Verifying…</span> : "Login →"}

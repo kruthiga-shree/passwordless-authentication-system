@@ -387,6 +387,86 @@
   font-weight: 600;
 }
 
+/* ─── Live Match Preview ─────────────────────────────────── */
+.match-preview-container {
+  margin-top: 14px;
+  padding: 10px 12px;
+  background: rgba(139, 92, 246, 0.08);
+  border: 1px solid rgba(139, 92, 246, 0.2);
+  border-radius: 8px;
+  animation: previewFadeIn 0.3s ease-out;
+}
+
+@keyframes previewFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.match-preview-bar {
+  height: 6px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 3px;
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+
+.match-preview-fill {
+  height: 100%;
+  border-radius: 3px;
+  transition: width 0.2s ease;
+}
+
+.match-preview-fill.poor {
+  background: linear-gradient(90deg, #f87171, #dc2626);
+  box-shadow: 0 0 8px rgba(220, 38, 38, 0.4);
+}
+
+.match-preview-fill.fair {
+  background: linear-gradient(90deg, #facc15, #f59e0b);
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.4);
+}
+
+.match-preview-fill.good {
+  background: linear-gradient(90deg, #4ade80, #22c55e);
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.4);
+}
+
+.match-preview-info {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+}
+
+.match-label {
+  color: rgba(255, 255, 255, 0.6);
+  font-weight: 500;
+}
+
+.match-score {
+  font-weight: 700;
+  font-size: 13px;
+  transition: color 0.2s ease;
+}
+
+.match-score.poor {
+  color: #f87171;
+}
+
+.match-score.fair {
+  color: #facc15;
+}
+
+.match-score.good {
+  color: #4ade80;
+}
+
 /* ─── Biometric Status Tags ─────────────────────────────────── */
 .biometric-status {
   display: flex;

@@ -15,26 +15,48 @@ class BiometricAnalyzer {
     const penalties = [];
 
     try {
+      // Guard against empty/invalid profiles
+      if (!enrolledProfile.keySequence || enrolledProfile.keySequence.length === 0) {
+        return 0;
+      }
+      if (!capturedProfile.keySequence || capturedProfile.keySequence.length === 0) {
+        return 0;
+      }
+
       // 1. Compare average inter-key delay (weight: 25%)
-      const delayDiff = Math.abs(
-        enrolledProfile.averageInterKeyDelay - capturedProfile.averageInterKeyDelay
-      );
-      const delayDeviation = (delayDiff / enrolledProfile.averageInterKeyDelay) * 100;
-      const delayPenalty = Math.min(delayDeviation * 0.25, 25);
+      const enrolledDelay = enrolledProfile.averageInterKeyDelay || 0;
+      const capturedDelay = capturedProfile.averageInterKeyDelay || 0;
+      
+      let delayPenalty = 0;
+      if (enrolledDelay > 0) {
+        const delayDiff = Math.abs(enrolledDelay - capturedDelay);
+        const delayDeviation = (delayDiff / enrolledDelay) * 100;
+        delayPenalty = Math.min(delayDeviation * 0.25, 25);
+      }
       penalties.push({name: "Delay", value: delayPenalty});
 
       // 2. Compare typing speed (weight: 20%)
-      const speedDiff = Math.abs(
-        parseFloat(enrolledProfile.typingSpeed) - parseFloat(capturedProfile.typingSpeed)
-      );
-      const speedDeviation = (speedDiff / enrolledProfile.typingSpeed) * 100;
-      const speedPenalty = Math.min(speedDeviation * 0.20, 20);
+      const enrolledSpeed = parseFloat(enrolledProfile.typingSpeed) || 0;
+      const capturedSpeed = parseFloat(capturedProfile.typingSpeed) || 0;
+      
+      let speedPenalty = 0;
+      if (enrolledSpeed > 0) {
+        const speedDiff = Math.abs(enrolledSpeed - capturedSpeed);
+        const speedDeviation = (speedDiff / enrolledSpeed) * 100;
+        speedPenalty = Math.min(speedDeviation * 0.20, 20);
+      }
       penalties.push({name: "Speed", value: speedPenalty});
 
       // 3. Compare max pause patterns (weight: 15%)
-      const pauseDiff = Math.abs(enrolledProfile.maxPause - capturedProfile.maxPause);
-      const pauseDeviation = (pauseDiff / enrolledProfile.maxPause) * 100;
-      const pausePenalty = Math.min(pauseDeviation * 0.15, 15);
+      const enrolledMaxPause = enrolledProfile.maxPause || 0;
+      const capturedMaxPause = capturedProfile.maxPause || 0;
+      
+      let pausePenalty = 0;
+      if (enrolledMaxPause > 0) {
+        const pauseDiff = Math.abs(enrolledMaxPause - capturedMaxPause);
+        const pauseDeviation = (pauseDiff / enrolledMaxPause) * 100;
+        pausePenalty = Math.min(pauseDeviation * 0.15, 15);
+      }
       penalties.push({name: "Pause", value: pausePenalty});
 
       // 4. Compare press point patterns (weight: 20%)
@@ -78,20 +100,34 @@ class BiometricAnalyzer {
     const penalties = [];
 
     try {
+      // Guard against empty/invalid profiles
+      if (!enrolledProfile.accelerationPattern || enrolledProfile.accelerationPattern.length === 0) {
+        // If no mouse data, just return a passing score for keyboard-based auth
+        return { score: 100, breakdown: [{name: "Mouse", value: 0}] };
+      }
+
       // 1. Compare average velocity (weight: 25%)
-      const velocityDiff = Math.abs(
-        enrolledProfile.averageVelocity - capturedProfile.averageVelocity
-      );
-      const velocityDeviation = (velocityDiff / enrolledProfile.averageVelocity) * 100;
-      const velocityPenalty = Math.min(velocityDeviation * 0.25, 25);
+      const enrolledVelocity = enrolledProfile.averageVelocity || 0;
+      const capturedVelocity = capturedProfile.averageVelocity || 0;
+      
+      let velocityPenalty = 0;
+      if (enrolledVelocity > 0) {
+        const velocityDiff = Math.abs(enrolledVelocity - capturedVelocity);
+        const velocityDeviation = (velocityDiff / enrolledVelocity) * 100;
+        velocityPenalty = Math.min(velocityDeviation * 0.25, 25);
+      }
       penalties.push({name: "Velocity", value: velocityPenalty});
 
       // 2. Compare max velocity (weight: 15%)
-      const maxVelDiff = Math.abs(
-        enrolledProfile.maxVelocity - capturedProfile.maxVelocity
-      );
-      const maxVelDeviation = (maxVelDiff / enrolledProfile.maxVelocity) * 100;
-      const maxVelPenalty = Math.min(maxVelDeviation * 0.15, 15);
+      const enrolledMaxVel = enrolledProfile.maxVelocity || 0;
+      const capturedMaxVel = capturedProfile.maxVelocity || 0;
+      
+      let maxVelPenalty = 0;
+      if (enrolledMaxVel > 0) {
+        const maxVelDiff = Math.abs(enrolledMaxVel - capturedMaxVel);
+        const maxVelDeviation = (maxVelDiff / enrolledMaxVel) * 100;
+        maxVelPenalty = Math.min(maxVelDeviation * 0.15, 15);
+      }
       penalties.push({name: "MaxVelocity", value: maxVelPenalty});
 
       // 3. Compare acceleration patterns (weight: 20%)

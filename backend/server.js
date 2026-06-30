@@ -20,7 +20,8 @@ const db = mysql.createConnection({
 
 db.connect((err) => {
   if (err) {
-    console.error("❌ Database connection failed:", err);
+    console.error("❌ Database connection failed:", err.message);
+    console.error("💡 Make sure MySQL is running and credentials are correct.");
   } else {
     console.log("✅ Connected to MySQL database");
     initializeDatabase();
@@ -35,7 +36,7 @@ function initializeDatabase() {
     CREATE TABLE IF NOT EXISTS users (
       id INT AUTO_INCREMENT PRIMARY KEY,
       email VARCHAR(255) UNIQUE NOT NULL,
-      biometric_profiles JSON,
+      biometric_profile JSON,
       enrollment_count INT DEFAULT 0,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
@@ -44,12 +45,19 @@ function initializeDatabase() {
 
   db.query(createTableQuery, (err) => {
     if (err) {
-      console.error("❌ Error creating table:", err);
+      console.error("❌ Error creating table:", err.message);
     } else {
       console.log("✅ Users table ready");
     }
   });
 }
+
+/**
+ * Health check endpoint
+ */
+app.get("/api/health", (req, res) => {
+  res.json({ status: "ok", message: "Biometric Auth Server Running" });
+});
 
 /**
  * Signup endpoint - Initial biometric enrollment
@@ -58,22 +66,34 @@ app.post("/api/signup", (req, res) => {
   const { email, biometricProfile } = req.body;
 
   if (!email) {
-    return res.status(400).json({ message: "Email is required" });
+    return res.status(400).json({ success: false, message: "Email is required" });
   }
 
   if (!biometricProfile) {
-    return res.status(400).json({ message: "Biometric profile is required" });
+    return res.status(400).json({ success: false, message: "Biometric profile is required" });
   }
 
-  // Check if user exists
+  // Validate biometric profile has enough data
+  if (!biometricProfile.keyboard || biometricProfile.keyboard.sampleSize < 3) {
+    return res.status(400).json({
+      success: false,
+      message: "Not enough typing data captured. Please type the full phrase."
+    });
+  }
+
+  // Check if user already exists
   db.query("SELECT * FROM users WHERE email = ?", [email], (err, results) => {
     if (err) {
-      console.error(err);
-      return res.status(500).json({ message: err.message });
+      console.error("❌ DB query error:", err.message);
+      return res.status(500).json({ success: false, message: "Database error: " + err.message });
     }
 
     if (results.length > 0) {
-      return res.status(400).json({ message: "User already exists" });
+      return res.status(400).json({
+        success: false,
+        message: "User already exists. Please login instead.",
+        alreadyExists: true
+      });
     }
 
     // Create new user with biometric profile
@@ -81,20 +101,25 @@ app.post("/api/signup", (req, res) => {
     const profilesJSON = JSON.stringify(profilesArray);
 
     db.query(
-      "INSERT INTO users (email, biometric_profiles, enrollment_count) VALUES (?, ?, ?)",
+      "INSERT INTO users (email, biometric_profile, enrollment_count) VALUES (?, ?, ?)",
       [email, profilesJSON, 1],
-      (err) => {
-        if (err) {
-          console.error("❌ Signup error:", err);
-          return res.status(500).json({ message: "Failed to create user" });
+      (insertErr) => {
+        if (insertErr) {
+          console.error("❌ Signup insert error:", insertErr.message);
+          return res.status(500).json({
+            success: false,
+            message: "Failed to create user: " + insertErr.message
+          });
         }
+
+        console.log(`✅ New user registered: ${email}`);
 
         // Generate JWT token
         const token = jwt.sign({ email }, JWT_SECRET, { expiresIn: "7d" });
 
         res.json({
           success: true,
-          message: "Signup successful! Biometric profile enrolled.",
+          message: "Registration successful! Your biometric profile has been enrolled.",
           token,
           email
         });
@@ -110,82 +135,104 @@ app.post("/api/login", (req, res) => {
   const { email, biometricProfile } = req.body;
 
   if (!email) {
-    return res.status(400).json({ message: "Email is required" });
+    return res.status(400).json({ success: false, message: "Email is required" });
   }
 
   if (!biometricProfile) {
-    return res.status(400).json({ message: "Biometric profile is required" });
+    return res.status(400).json({ success: false, message: "Biometric profile is required" });
   }
 
   db.query("SELECT * FROM users WHERE email = ?", [email], (err, results) => {
     if (err) {
-      return res.status(500).json({ message: "Database error" });
+      console.error("❌ DB query error:", err.message);
+      return res.status(500).json({ success: false, message: "Database error" });
     }
 
     if (results.length === 0) {
-      return res.status(401).json({ 
+      return res.status(401).json({
         success: false,
-        message: "User not found. Please signup first." 
+        message: "User not found. Please register first."
       });
     }
 
     const user = results[0];
-    const enrolledProfiles = JSON.parse(user.biometric_profiles || "[]");
+    let enrolledProfiles = [];
+
+    try {
+      enrolledProfiles = JSON.parse(user.biometric_profile || "[]");
+    } catch (parseErr) {
+      console.error("❌ Error parsing biometric profiles:", parseErr.message);
+      return res.status(500).json({ success: false, message: "Corrupted biometric profile. Please re-register." });
+    }
 
     if (enrolledProfiles.length === 0) {
-      return res.status(401).json({ 
+      return res.status(401).json({
         success: false,
-        message: "No biometric profile found. Please signup first." 
+        message: "No biometric profile found. Please register first."
       });
     }
 
-    // Compare with all enrolled profiles
+    // Dynamic threshold: more lenient for users with fewer profiles
+    let threshold = 60;
+    if (enrolledProfiles.length <= 2) threshold = 45;
+    else if (enrolledProfiles.length <= 5) threshold = 55;
+
+    // Compare with all enrolled profiles, take best score
     let bestScore = 0;
-    let scores = [];
+    let bestDetails = null;
 
     enrolledProfiles.forEach((enrolledProfile, index) => {
-      const keyboardComparison = BiometricAnalyzer.compareKeyboardProfiles(
-        enrolledProfile.keyboard,
-        biometricProfile.keyboard
-      );
+      try {
+        const keyboardComparison = BiometricAnalyzer.compareKeyboardProfiles(
+          enrolledProfile.keyboard,
+          biometricProfile.keyboard
+        );
 
-      const mouseComparison = BiometricAnalyzer.compareMouseProfiles(
-        enrolledProfile.mouse,
-        biometricProfile.mouse
-      );
+        const mouseComparison = BiometricAnalyzer.compareMouseProfiles(
+          enrolledProfile.mouse,
+          biometricProfile.mouse
+        );
 
-      const authScore = BiometricAnalyzer.calculateAuthScore(
-        keyboardComparison,
-        mouseComparison
-      );
+        const authScore = BiometricAnalyzer.calculateAuthScore(
+          keyboardComparison,
+          mouseComparison
+        );
 
-      scores.push({
-        profileIndex: index,
-        keyboardScore: keyboardComparison.score,
-        mouseScore: mouseComparison.score,
-        authScore
-      });
+        const details = {
+          profileIndex: index,
+          keyboardScore: typeof keyboardComparison === "object" ? keyboardComparison.score : keyboardComparison,
+          mouseScore: typeof mouseComparison === "object" ? mouseComparison.score : mouseComparison,
+          authScore
+        };
 
-      bestScore = Math.max(bestScore, authScore);
+        if (authScore > bestScore) {
+          bestScore = authScore;
+          bestDetails = details;
+        }
+      } catch (compErr) {
+        console.error(`❌ Error comparing profile ${index}:`, compErr.message);
+      }
     });
 
-    const isAuthenticated = BiometricAnalyzer.isAuthenticated(bestScore, 65);
+    console.log(`🔐 Login attempt for ${email}: score=${bestScore}%, threshold=${threshold}%`);
+
+    const isAuthenticated = bestScore >= threshold;
 
     if (isAuthenticated) {
-      // Add new profile to enrollment for continuous learning
+      // Add new profile for continuous learning
       enrolledProfiles.push(biometricProfile);
 
-      // Keep last 10 profiles for continuous improvement
+      // Keep last 10 profiles
       if (enrolledProfiles.length > 10) {
         enrolledProfiles.shift();
       }
 
       db.query(
-        "UPDATE users SET biometric_profiles = ?, enrollment_count = enrollment_count + 1 WHERE email = ?",
+        "UPDATE users SET biometric_profile = ?, enrollment_count = enrollment_count + 1 WHERE email = ?",
         [JSON.stringify(enrolledProfiles), email],
-        (err) => {
-          if (err) {
-            console.error("❌ Error updating profiles:", err);
+        (updateErr) => {
+          if (updateErr) {
+            console.error("❌ Error updating profiles:", updateErr.message);
           }
         }
       );
@@ -198,14 +245,16 @@ app.post("/api/login", (req, res) => {
         token,
         email,
         authScore: bestScore,
-        details: scores[scores.indexOf(scores.find(s => s.authScore === bestScore))]
+        threshold,
+        details: bestDetails
       });
     } else {
       res.status(401).json({
         success: false,
-        message: `Authentication failed. Score: ${bestScore}% (need 65%)`,
+        message: `Biometric match failed. Score: ${bestScore}% (minimum required: ${threshold}%). Try typing the phrase more naturally.`,
         authScore: bestScore,
-        details: scores[scores.indexOf(scores.find(s => s.authScore === bestScore))]
+        threshold,
+        details: bestDetails
       });
     }
   });
@@ -213,36 +262,41 @@ app.post("/api/login", (req, res) => {
 
 /**
  * Enroll additional biometric profiles for the same user
- * Helps improve authentication accuracy
  */
 app.post("/api/enroll", (req, res) => {
   const { email, token, biometricProfile } = req.body;
 
   if (!token || !email) {
-    return res.status(400).json({ message: "Token and email are required" });
+    return res.status(400).json({ success: false, message: "Token and email are required" });
   }
 
   try {
     jwt.verify(token, JWT_SECRET);
   } catch (error) {
-    return res.status(401).json({ message: "Invalid or expired token" });
+    return res.status(401).json({ success: false, message: "Invalid or expired token. Please login again." });
   }
 
   if (!biometricProfile) {
-    return res.status(400).json({ message: "Biometric profile is required" });
+    return res.status(400).json({ success: false, message: "Biometric profile is required" });
   }
 
   db.query("SELECT * FROM users WHERE email = ?", [email], (err, results) => {
     if (err) {
-      return res.status(500).json({ message: "Database error" });
+      return res.status(500).json({ success: false, message: "Database error" });
     }
 
     if (results.length === 0) {
-      return res.status(404).json({ message: "User not found" });
+      return res.status(404).json({ success: false, message: "User not found" });
     }
 
     const user = results[0];
-    const enrolledProfiles = JSON.parse(user.biometric_profiles || "[]");
+    let enrolledProfiles = [];
+
+    try {
+      enrolledProfiles = JSON.parse(user.biometric_profile || "[]");
+    } catch (e) {
+      enrolledProfiles = [];
+    }
 
     enrolledProfiles.push(biometricProfile);
 
@@ -252,11 +306,11 @@ app.post("/api/enroll", (req, res) => {
     }
 
     db.query(
-      "UPDATE users SET biometric_profiles = ? WHERE email = ?",
+      "UPDATE users SET biometric_profile = ?, enrollment_count = enrollment_count + 1 WHERE email = ?",
       [JSON.stringify(enrolledProfiles), email],
-      (err) => {
-        if (err) {
-          return res.status(500).json({ message: "Failed to enroll profile" });
+      (updateErr) => {
+        if (updateErr) {
+          return res.status(500).json({ success: false, message: "Failed to enroll profile" });
         }
 
         res.json({
@@ -270,42 +324,109 @@ app.post("/api/enroll", (req, res) => {
 });
 
 /**
- * Get user profile (for testing/debugging)
+ * Get user profile info
  */
 app.get("/api/user/:email", (req, res) => {
   const { email } = req.params;
 
-  db.query("SELECT email, enrollment_count, updated_at FROM users WHERE email = ?", [email], (err, results) => {
-    if (err) {
-      return res.status(500).json({ message: "Database error" });
+  db.query(
+    "SELECT email, enrollment_count, updated_at FROM users WHERE email = ?",
+    [email],
+    (err, results) => {
+      if (err) {
+        return res.status(500).json({ success: false, message: "Database error" });
+      }
+
+      if (results.length === 0) {
+        return res.status(404).json({ success: false, message: "User not found" });
+      }
+
+      res.json({
+        email: results[0].email,
+        enrollmentCount: results[0].enrollment_count,
+        updatedAt: results[0].updated_at
+      });
+    }
+  );
+});
+
+/** * Real-time match preview endpoint
+ * Compares current typing pattern with enrolled profiles during login
+ */
+app.post("/api/preview-match", (req, res) => {
+  const { email, currentProfile } = req.body;
+
+  if (!email || !currentProfile) {
+    return res.status(400).json({ success: false, matchScore: 0 });
+  }
+
+  db.query("SELECT * FROM users WHERE email = ?", [email], (err, results) => {
+    if (err || results.length === 0) {
+      return res.status(400).json({ success: false, matchScore: 0 });
     }
 
-    if (results.length === 0) {
-      return res.status(404).json({ message: "User not found" });
+    const user = results[0];
+    let enrolledProfiles = [];
+
+    try {
+      enrolledProfiles = JSON.parse(user.biometric_profile || "[]");
+    } catch (e) {
+      return res.json({ success: true, matchScore: 0 });
     }
 
-    res.json({
-      email: results[0].email,
-      enrollmentCount: results[0].enrollment_count,
-      updatedAt: results[0].updated_at
+    if (enrolledProfiles.length === 0) {
+      return res.json({ success: true, matchScore: 0 });
+    }
+
+    // Find best match from all enrolled profiles
+    let bestScore = 0;
+
+    enrolledProfiles.forEach((enrolledProfile) => {
+      try {
+        // Compare with partial keyboard data only (since typing is in progress)
+        const keyboardComparison = BiometricAnalyzer.compareKeyboardProfiles(
+          enrolledProfile.keyboard,
+          currentProfile.keyboard
+        );
+
+        const score = typeof keyboardComparison === "object" 
+          ? keyboardComparison.score 
+          : keyboardComparison;
+
+        if (score > bestScore) {
+          bestScore = score;
+        }
+      } catch (e) {
+        // Skip on error
+      }
+    });
+
+    res.json({ 
+      success: true, 
+      matchScore: Math.max(0, Math.min(100, bestScore))
     });
   });
 });
 
-// Keep old auth endpoint for backward compatibility
-app.post("/auth", (req, res) => {
-  console.log("⚠️  DEPRECATED: Using old /auth endpoint. Please use /api/signup or /api/login");
+/** * Delete user (for testing/reset purposes)
+ */
+app.delete("/api/user/:email", (req, res) => {
+  const { email } = req.params;
 
-  const { email } = req.body;
+  db.query("DELETE FROM users WHERE email = ?", [email], (err, result) => {
+    if (err) {
+      return res.status(500).json({ success: false, message: "Database error" });
+    }
 
-          }
-        );
-      
-    
-  
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ success: false, message: "User not found" });
+    }
 
+    res.json({ success: true, message: "User deleted. You can register again." });
+  });
+});
 
 app.listen(5000, () => {
-  console.log("🚀 Backend running on port 5000");
+  console.log("🚀 Backend running on http://localhost:5000");
   console.log("✨ Biometric Authentication System Active");
 });

@@ -31,11 +31,18 @@ export class BiometricCapture {
   captureKeyDown = (event) => {
     if (!this.isCapturing) return;
 
+    const key = event.key;
+    
+    // Skip control keys and non-printable characters
+    const controlKeys = ['Backspace', 'Delete', 'Enter', 'Tab', 'Escape', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock'];
+    if (controlKeys.includes(key) || key.length > 1) {
+      return;
+    }
+
     const currentTime = Date.now();
     const timeSinceLastKey = currentTime - this.lastKeyTime;
 
     // Get key characteristics
-    const key = event.key;
     const isShift = event.shiftKey;
     const isCtrl = event.ctrlKey;
 

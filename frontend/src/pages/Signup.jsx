@@ -41,6 +41,7 @@ function Signup() {
   const handleEmailSubmit = (e) => {
     e.preventDefault();
     setError("");
+    setSuccess("");
     if (!email.trim()) {
       setError("Please enter your email address.");
       return;
@@ -97,6 +98,11 @@ function Signup() {
     setTypedPhrase(val);
   };
 
+  const showSampleRequirementError = () => {
+    setError("Please type more of the passphrase to capture your biometric pattern.");
+    if (biometricInputRef.current) biometricInputRef.current.focus();
+  };
+
   const handleBiometricSubmit = async (e) => {
     e.preventDefault();
     setError("");
@@ -108,8 +114,7 @@ function Signup() {
     }
 
     if (keyCount < 10) {
-      setError("Please type more of the passphrase to capture your biometric pattern.");
-      if (biometricInputRef.current) biometricInputRef.current.focus();
+      showSampleRequirementError();
       return;
     }
 
@@ -130,31 +135,22 @@ function Signup() {
       const data = await res.json();
 
       if (data.success) {
-        setSuccess("Registration successful! Your biometric profile has been saved.");
-        localStorage.setItem("token", data.token);
-        localStorage.setItem("email", data.email);
-        setTimeout(() => navigate("/dashboard"), 2000);
+        setSuccess("✅ Biometrics captured successfully! Redirecting to login...");
+        // Don't store token/email on signup - they should login
+        setTimeout(() => navigate("/"), 2500);
       } else if (data.alreadyExists) {
         setError("This email is already registered. Please login instead.");
         setTimeout(() => navigate("/"), 2500);
       } else {
-        setError(data.message || "Registration failed. Please try again.");
-        // Reset for retry
-        biometricRef.current = new BiometricCapture();
-        setTypedPhrase("");
-        setKeyCount(0);
-        setIsCapturing(false);
-        setTimeout(() => {
-          if (biometricInputRef.current) biometricInputRef.current.focus();
-        }, 200);
+        const errorMsg = data.message || "Registration failed. Please try again.";
+        setError(errorMsg);
+        console.error("❌ Registration error:", errorMsg);
+        setLoading(false);
+        // Keep error visible - user must click Retry to try again
       }
     } catch (err) {
       console.error("❌ Signup error:", err);
       setError("Cannot connect to server. Make sure the backend is running on port 5000.");
-      biometricRef.current = new BiometricCapture();
-      setKeyCount(0);
-      setIsCapturing(false);
-    } finally {
       setLoading(false);
     }
   };
@@ -165,6 +161,7 @@ function Signup() {
     setKeyCount(0);
     setIsCapturing(false);
     setError("");
+    setSuccess("");
     setTimeout(() => {
       if (biometricInputRef.current) biometricInputRef.current.focus();
     }, 100);
@@ -173,6 +170,21 @@ function Signup() {
   // Calculate phrase match progress
   const progress = Math.min(100, Math.round((typedPhrase.length / BIOMETRIC_PHRASE.length) * 100));
   const isGoodSample = keyCount >= 10;
+
+  const handleRegisterClick = (e) => {
+    if (loading) {
+      e.preventDefault();
+      return;
+    }
+
+    if (!isGoodSample) {
+      e.preventDefault();
+      showSampleRequirementError();
+      return;
+    }
+
+    handleBiometricSubmit(e);
+  };
 
   return (
     <div
@@ -327,8 +339,9 @@ function Signup() {
                 🔄 Retry
               </button>
               <button
-                type="submit"
-                disabled={loading || !isGoodSample}
+                type="button"
+                onClick={handleRegisterClick}
+                disabled={loading}
                 className="btn-primary"
               >
                 {loading ? <span className="spinner">Registering…</span> : "Register →"}
